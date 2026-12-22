@@ -1,5 +1,42 @@
 # Update history — ml_games (streamlit_ml_demo)
 
+## 2026-12-22 — Fix the failed Railway build + SQLite as the game's database
+
+### 1. Why the Railway deploy failed, and the fix: new file `mise.toml`
+- **Error in the Railway build log:**
+  `mise ERROR Failed to install core:python@3.11.9: No GitHub artifact attestations found for python@3.11.9`
+- **Cause:** Railway builds with Railpack, which installs Python through a tool called *mise*. Newer mise versions refuse Python builds without "GitHub artifact attestations". It's a Railway/build-tool change, **not** a problem in the game code; it fails before any of the code runs.
+- **Fix:** new file `mise.toml` with
+  ```
+  [settings]
+  python.github_attestations = false
+  ```
+  This is the same fix the portfolio repo has used since Aug 2026 (commit `7bcc1b0`).
+- **Also noticed:** the failed build ran the old start command, without the newer Procfile flags. So that deploy was built from an older commit or a redeploy. Your latest commit does contain the new Procfile.
+
+### 2. SQLite is now the game's only database: `app/utils/db.py`
+- **New heading `DATABASE: SQLite (current)`:**
+  - The game always uses a SQLite file:
+    - **Railway with a volume** on ml_games: `<volume>/game_database.db`, which survives redeploys.
+    - **Railway without a volume:** `game_database.db` in the app folder. It starts fresh after each redeploy or wake-up, so old leaderboards are lost.
+    - **Locally:** `game_database.db`, as before.
+    - **`GAME_DB_FILE`** can point to another file; the tests use this.
+  - `timeout=15`, so several students submitting at once wait instead of failing with "database is locked".
+  - WAL mode: reads don't block writes.
+- **New heading `PREVIOUS: MySQL on Railway (kept for reference, not used)`:** the old `DATABASE_URL` / MySQL lines, as comments.
+- **The `DATABASE_URL` variable is now ignored.** Even if it still points to MySQL in Railway, the game doesn't use it.
+- **`requirements.txt`:** `PyMySQL==1.1.3` is commented out under a `PREVIOUS: MySQL driver` note.
+- **No data is copied from MySQL.** The game only keeps live game state, so a fresh start is fine.
+
+### Tests run (local, temporary files only)
+- **Full game test:** all 8 groups pass. The answer equals the drawn line (2.6 h gives 23.3), and the SQL-injection name is stored as text.
+- **Early-round-end test:** all 5 cases pass.
+- **Database location:**
+  - With a volume: `<volume>/game_database.db`, journal mode `wal`.
+  - Without a volume: `game_database.db`.
+  - A `DATABASE_URL` pointing to MySQL is ignored.
+- Your own `game_database.db` was not touched.
+
 ## 2026-12-22 — Scoring now uses the red line that is drawn
 
 ### Why

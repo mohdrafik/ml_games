@@ -1,22 +1,52 @@
 import os
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Connect to Railway MySQL (falls back to local SQLite for testing)
-DB_URL = os.getenv("DATABASE_URL", "sqlite:///game_database.db")
+# ===================== DATABASE: SQLite (current) =====================
+# The game only keeps live game state (players + one game_state row), so a small SQLite
+# file is enough: no separate database server, so no extra RAM on Railway.
+# - On Railway: if a volume is attached to ml_games (e.g. mount path /data), the file is
+#   kept there and survives redeploys. Without a volume the game simply starts fresh
+#   after every redeploy / wake-up (old leaderboards are lost).
+# - Locally: game_database.db in the folder you start Streamlit from.
+# - GAME_DB_FILE can point to another file (used by the local tests).
+DATA_DIR = os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or os.getenv("DATA_DIR")
+DB_FILE = os.getenv("GAME_DB_FILE") or (
+    os.path.join(DATA_DIR, "game_database.db") if DATA_DIR else "game_database.db")
+DB_URL = "sqlite:///" + DB_FILE.replace("\\", "/")
 
-# @st.cache_resource
-# def get_engine():
-#     return create_engine(DB_URL)
 
 @st.cache_resource
 def get_engine():
-    # pool_pre_ping=True checks if the connection is dead and reconnects automatically!
-    # pool_recycle=300 forces the app to refresh the connection every 5 minutes.
-    return create_engine(DB_URL, pool_pre_ping=True, pool_recycle=300)
+    # timeout=15: when several students submit at the same moment, wait for the
+    # other write to finish instead of failing with "database is locked".
+    eng = create_engine(DB_URL, pool_pre_ping=True, connect_args={"timeout": 15})
+
+    @event.listens_for(eng, "connect")
+    def _sqlite_settings(dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")   # readers don't block the writer
+        cur.close()
+
+    return eng
+
+
+# ============ PREVIOUS: MySQL on Railway (kept for reference, not used) ============
+# Until Dec 2026 the game used the shared Railway MySQL service through the
+# DATABASE_URL variable. Replaced by SQLite above to remove the MySQL service's cost.
+#
+# # Connect to Railway MySQL (falls back to local SQLite for testing)
+# DB_URL = os.getenv("DATABASE_URL", "sqlite:///game_database.db")
+#
+# @st.cache_resource
+# def get_engine():
+#     # pool_pre_ping=True checks if the connection is dead and reconnects automatically!
+#     # pool_recycle=300 forces the app to refresh the connection every 5 minutes.
+#     return create_engine(DB_URL, pool_pre_ping=True, pool_recycle=300)
+# ===================================================================================
 
 
 engine = get_engine()

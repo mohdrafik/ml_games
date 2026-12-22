@@ -1,0 +1,5 @@
+[settings]
+# Railway builds with Railpack, which installs Python through mise. Newer mise versions refuse
+# to install Python builds without GitHub artifact attestations, which failed the build with
+# "No GitHub artifact attestations found for python@3.11.9". Same fix as the portfolio repo.
+python.github_attestations = false
