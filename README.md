@@ -129,14 +129,12 @@ In the multiplayer game (`app/pages/5_ML_Game.py`), students try to read the AI'
 
 ### Each round
 1. The game picks a random **Study Hours** value between the teacher's *Min* and *Max Study Hours* (one decimal, e.g. `6.4`).
-2. The **correct answer** is the AI's predicted marks for those hours:
+2. The **correct answer** is what the **red line in the plot** predicts for those hours. The red line is the linear regression fitted to the blue "past student" dots:
 
    ```
-   correct answer = 4.5 × study hours + 12
+   correct answer ≈ 4.21 × study hours + 12.32      (rounded to 1 decimal)
    ```
-   (`get_linear_regression_prediction()` in `app/utils/ml_models.py`.)
-
-   > **Note:** the red line in the plot is fitted to noisy blue dots, so it is slightly lower than this formula: about **4.21 × hours + 12.32**. Reading the line exactly at 6.0 hours gives about 37.6 instead of 39.0, which scores about 98.6 instead of 100. The gap grows towards higher study hours (about 2.6 marks at 10 hours).
+   (`get_linear_regression_prediction()` in `app/utils/ml_models.py`. It uses exactly the same fitted line that is drawn, so reading the red line correctly gives the full 100 points.)
 3. Each student enters a guess for the marks (0 to 150) and clicks **Submit Guess**. If you submit again in the same round, only your last guess counts.
 4. When the round ends, each player gets:
 
@@ -156,15 +154,17 @@ A round ends when its timer runs out, **or as soon as every player who joined ha
 - **Per round:** **100 points**, for a guess exactly equal to the correct answer.
 - **Whole game:** **100 × number of rounds**. For example, 500 points in a 5-round game.
 
-### Example (study hours = 6.0, so correct answer = 4.5 × 6.0 + 12 = 39.0)
+### Example (study hours = 6.0, so correct answer = 4.21 × 6.0 + 12.32 ≈ 37.6)
 
-| Your guess | Distance from 39.0 | Round score |
+| Your guess | Distance from 37.6 | Round score |
 |---|---|---|
-| 39.0 | 0 | **100.0** (best) |
-| 41.5 | 2.5 | 97.5 |
-| 30.0 | 9 | 91.0 |
-| 150.0 | 111 | 0 (can't go below 0) |
+| 37.6 | 0 | **100.0** (best) |
+| 40.1 | 2.5 | 97.5 |
+| 28.6 | 9 | 91.0 |
+| 150.0 | 112.4 | 0 (can't go below 0) |
 | no guess | — | 0 |
+
+The blue dots were generated around `4.5 × hours + 12` plus random noise. The regression line found from those noisy dots is slightly different, which is normal for real data. The game scores against the line the students can see.
 
 ---
 

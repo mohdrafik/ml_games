@@ -1,5 +1,24 @@
 # Update history — ml_games (streamlit_ml_demo)
 
+## 2026-12-22 — Scoring now uses the red line that is drawn
+
+### Why
+The game draws a red regression line fitted to noisy blue dots (≈ 4.21 × hours + 12.32), but it scored guesses against the formula 4.5 × hours + 12. A student who read the line perfectly couldn't get 100 points: for example, 98.6 at 6 hours, and about 2.6 marks off at 10 hours. The teacher script says "guess what the red line predicts", so the score should match the line.
+
+### What changed: `app/utils/ml_models.py`
+- **`_training_data()`:** the blue dots, defined in one place (same seed 42, same data as before).
+- **`_fitted_line()`:** fits the regression line once and keeps its slope and intercept (`lru_cache`).
+- **`get_linear_regression_prediction(hours)`** now returns the **red line's value**: `slope × hours + intercept`, rounded to 1 decimal. Before, it returned `4.5 × hours + 12`.
+- **`draw_ml_plot()`** draws the red line from the same `_fitted_line()`. **The picture is unchanged** (checked: same line as before).
+- **Effect:** at 6.0 hours the correct answer is now **37.6** (was 39.0), and at 10.0 hours **54.4** (was 57.0). A student who reads the line exactly gets **100**.
+
+### README
+The scoring section now shows `correct answer ≈ 4.21 × study hours + 12.32 (rounded to 1 decimal)`. The example uses 37.6 (guesses 37.6, 40.1, 28.6 and 150 give 100, 97.5, 91 and 0). The note about the mismatch is replaced by a short explanation of why the fitted line differs from the generating formula.
+
+### Tests run (local, temporary SQLite only)
+- Full game test: the round 1 answer equals the drawn line's value (5.4 h gives 35.1), and that exact guess scores 100.0. All 8 groups pass.
+- Early-round-end test: all 5 cases still pass.
+
 ## 2026-12-22 — README: how the game score is calculated
 - **New README section:** "🎯 ML Prediction Game: How the Score Is Calculated", placed before "Getting Started". It covers:
   - the correct answer `4.5 × hours + 12`
@@ -8,7 +27,7 @@
   - the best score: 100 per round, 100 × rounds per game
   - a worked example
 - **Checked against the code:** the example values match `score_current_round()`.
-- **Found while checking:** the red line drawn in the game is fitted to noisy dots (≈ 4.21 × hours + 12.32), but scoring uses the exact formula 4.5 × hours + 12. A student who reads the line perfectly can't reach 100; for example, 98.6 at 6 hours. The README notes this. **Not fixed in code yet.**
+- **Found while checking:** the red line drawn in the game is fitted to noisy dots (≈ 4.21 × hours + 12.32), but scoring uses the exact formula 4.5 × hours + 12. A student who reads the line perfectly can't reach 100; for example, 98.6 at 6 hours. The README notes this. *(Fixed in the entry above: scoring now uses the drawn line.)*
 
 ## 2026-12-22 — A round ends early when every player has guessed
 
