@@ -1,0 +1,116 @@
+# Update history — ml_games (streamlit_ml_demo)
+
+## 2026-12-22 — Security, memory and "always busy" fixes
+
+### Why
+Railway billing jumped from about $5 to $10–14 a month. Almost all of the bill is RAM:
+- **MySQL** holds ~520 MB, 24/7.
+- **ml_games** holds ~500 MB, 24/7.
+- **The portfolio web app** holds ~100 MB.
+
+A code review of ml_games found four problems:
+1. **Security:** player names and locations were pasted straight into SQL. Anyone could run their own SQL, on the same MySQL service that holds the portfolio data.
+2. **Endless reloads:** the game page reloaded itself every 1–2 seconds for as long as a tab stayed open, even with no game running. This kept the server and MySQL busy, and would stop Railway's App Sleeping from ever kicking in.
+3. **Memory leak:** a new matplotlib figure was created on every reload and never freed.
+4. **Production settings:** Streamlit's file watcher was still on in production.
+
+All changes are local and **not committed**. Commit and push them yourself.
+
+### Step 1: Safe SQL (bound parameters): `app/pages/5_ML_Game.py`
+Every query that contains a value now sends it as a parameter (`:name`) instead of building the SQL text with an f-string. Queries changed:
+- the "lock" update in `check_and_transition_state()`
+- `start_next_round()`: round, target, AI answer, timer
+- `score_current_round()`: the correct answer
+- the teacher's "Start Game / Open Lobby" form (all settings)
+- a student joining: name, location
+- a student guessing: guess, name
+
+Results:
+- **Behaviour is unchanged.**
+- A name like `Bob'); DROP TABLE players;--` is now stored as plain text. Tested.
+
+### Step 2: Draw the plot only once: `app/utils/ml_models.py`, `app/pages/1_Linear_Regression.py`
+- **`draw_ml_plot()`** now builds the figure with `matplotlib.figure.Figure`, not `pyplot`, so it is freed from memory automatically. It uses `np.random.RandomState(42)`, which gives the same data as before.
+- **New `ml_plot_png()`** (cached with `@st.cache_data`): the plot never changes, so it is drawn once as a PNG and reused for every player and every refresh.
+- **The game page** shows it with `st.image(ml_plot_png(), width="stretch")` instead of `st.pyplot(draw_ml_plot())` (3 places).
+- **Linear Regression page:** added `plt.close(fig)` after `st.pyplot(fig)`. Before, every slider change left one more figure in memory.
+
+### Step 3: No more endless reloads: `app/pages/5_ML_Game.py`
+**Removed:** every `time.sleep(1); st.rerun()` / `time.sleep(2); st.rerun()` loop (5 places).
+
+**Added:**
+- `load_state()`
+- `live_section(render, every)`, with these settings:
+  - `LIVE_REFRESH_SEC = 1`: timer and player lists during a game
+  - `WAITING_REFRESH_SEC = 3`: a student waiting for the teacher (was 2 s, forever)
+  - `MAX_IDLE_REFRESH_SEC = 600`: auto-refresh pauses after 10 minutes with no change in the game. The page then shows "⏸️ Auto-refresh paused" and a **🔄 Check again** button.
+
+**How `live_section` works:**
+- Only the small live part (timer, player list) refreshes, using `st.fragment(run_every=...)`.
+- The plot and the forms are no longer redrawn every second. Students can type without the page jumping, and less data is sent.
+- When the game moves to a new status or round, the whole page reloads once to show the new screen.
+
+**Small layout changes:**
+- Teacher lobby: the "Force Start Game Now" button now sits above the timer and player list. They used to be side by side.
+- Student round screen: the timer is now above the "Predict marks for" box.
+
+### Step 4: Production flags: `Procfile`
+```
+web: streamlit run app/main.py --server.port $PORT --server.address 0.0.0.0 --server.headless true --server.fileWatcherType none --browser.gatherUsageStats false
+```
+- **File watcher off:** the server no longer watches the code files for changes, which only matters during development.
+- **Headless:** suitable for a server.
+- **No usage statistics.**
+
+### Tests run (local only)
+- **Setup:** a temporary SQLite database, with `DATABASE_URL`, `GAME_PASSWORD` and `ADMIN_PWD` set to test values first, so the real `.env` and Railway MySQL were never used. The repo's own `game_database.db` was not touched.
+- **Compile:** `py_compile` succeeded for the 3 changed Python files.
+- **Streamlit `AppTest`, all passed:**
+  1. Student page in "setup": shows the waiting message, no errors.
+  2. Teacher login (password still case-insensitive, as before); the setup screen shows the plot image.
+  3. The teacher opens the lobby, and the status becomes `joining`.
+  4. A student joins with the name `Bob'); DROP TABLE players;--`. It's stored as plain text and the table is intact.
+  5. The lobby timer ends, round 1 starts, and the AI answer equals `target × 4.5 + 12`.
+  6. An exact guess scores 100 points, and round 2 starts.
+  7. The last round ends, and the status becomes `finished`.
+  8. After more than 10 minutes with no change, the page shows "Auto-refresh paused" and the "Check again" button.
+  9. The Linear Regression page works, including a slider change, and no matplotlib figures are left open.
+
+**Not tested:**
+- the live once-per-second refresh in a real browser (`AppTest` doesn't run the timers)
+- running against MySQL
+
+### Not changed (left as is)
+- `st.dataframe(..., use_container_width=True)` gives a deprecation notice. It still works with the pinned Streamlit 1.57.
+- The admin password check ignores upper/lower case (`.lower()` on both sides).
+- `os.getenv("GAME_PASSWORD").strip()` crashes if `GAME_PASSWORD` isn't set. The value isn't used anywhere.
+- Empty placeholder files: pages 2–4, components, config and several utils.
+- `packages.txt` was already staged for deletion before these changes, and is untouched.
+
+### Next steps (in Railway, done by you)
+1. **Commit and push** these changes. ml_games redeploys. Play a short test game.
+2. **Move the game off MySQL:** in **ml_games → Variables**, delete `DATABASE_URL` and click **Deploy**. The app then uses its own SQLite file (`game_database.db`).
+   - That file is reset on every redeploy or wake-up. Fine for a live game, but leaderboards don't persist.
+   - **To keep them:** attach a volume to ml_games at `/data` and set `DATABASE_URL=sqlite:////data/game.db` instead.
+3. **App Sleeping:** **ml_games → Settings → Serverless**, turn it on, then **Deploy**.
+   - It sleeps after about 10 minutes with no open tabs, and starts again when someone opens ml.mohrafik.it.
+   - The first load after sleeping takes about 10–30 seconds.
+4. **Then the portfolio:** add a `/data` volume and `DB_ENGINE=sqlite` (see the portfolio repo).
+5. **After a few days:** back up `/pos` (its JSON export), then delete the **MySQL** service.
+
+**Expected result:** MySQL gone (about −$5/month), and ml_games asleep most of the time (another −$2.5–5). That puts usage inside the $5 Hobby plan.
+
+### Rollback
+- **Code:** `git checkout -- Procfile app/` before committing, or `git revert <commit>` after.
+- **Database:** to go back to MySQL, set the `DATABASE_URL` variable back to its old value.
+
+---
+
+## Related changes in the portfolio repo (flaskhindi, branch `upgrade`), Dec 2026
+For reference; all committed by you (latest: `b0ef65a`).
+- **SQLite option:** opt-in SQLite on a Railway volume (`DB_ENGINE=sqlite`), with a one-time copy from MySQL (`db_sqlite.py`).
+- **PDF uploads:** stored on the volume, so they survive redeploys.
+- **Visitor logging:** skips bots and 404s and logs one row per IP per day. The visitor map is counted in SQL.
+- **gunicorn:** 1 worker, 4 threads, restarted every ~500 requests (memory dropped from ~160 MB to ~100 MB).
+- **Map tiles:** switched from CARTO (now needs an API key) to OpenStreetMap.
+- **Footer map:** `/api/visitor_coords` is cached for 5 minutes (`app.py`, commit `b0ef65a`).

@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 # --- NEW: IMPORT FROM MODULAR UTILS ---
 from utils.db import engine
-from utils.ml_models import draw_ml_plot, get_linear_regression_prediction
+from utils.ml_models import ml_plot_png, get_linear_regression_prediction
 
 # --- 1. CONFIGURATION & SECRETS ---
 load_dotenv()
@@ -25,8 +25,8 @@ def check_and_transition_state():
         now = time.time()
         
         if state['timer_ends_at'] > 0 and now >= state['timer_ends_at'] and state['status'] != 'processing':
-            lock_query = text(f"UPDATE game_state SET status = 'processing' WHERE id = 1 AND status = '{state['status']}'")
-            result = conn.execute(lock_query)
+            lock_query = text("UPDATE game_state SET status = 'processing' WHERE id = 1 AND status = :status")
+            result = conn.execute(lock_query, {"status": state['status']})
             
             if result.rowcount > 0:
                 if state['status'] == 'joining':
@@ -54,28 +54,78 @@ def start_next_round(conn, state, round_num):
     ai_answer = get_linear_regression_prediction(target)
     ends_at = time.time() + state['round_wait_time']
     
-    conn.execute(text(f"""
-        UPDATE game_state 
-        SET status='playing', current_round={round_num}, target_hour={target}, 
-            actual_answer={ai_answer}, timer_ends_at={ends_at} 
+    conn.execute(text("""
+        UPDATE game_state
+        SET status='playing', current_round=:round_num, target_hour=:target,
+            actual_answer=:ai_answer, timer_ends_at=:ends_at
         WHERE id=1
-    """))
+    """), {"round_num": int(round_num), "target": float(target),
+           "ai_answer": float(ai_answer), "ends_at": float(ends_at)})
     conn.execute(text("UPDATE players SET has_guessed=FALSE, current_guess=-1"))
 
 def score_current_round(conn, state):
-    conn.execute(text(f"""
-        UPDATE players 
-        SET total_score = total_score + CASE 
-            WHEN has_guessed = 1 AND (100 - ABS(current_guess - {state['actual_answer']})) > 0 
-            THEN ROUND(100 - ABS(current_guess - {state['actual_answer']}), 1)
-            ELSE 0 
+    conn.execute(text("""
+        UPDATE players
+        SET total_score = total_score + CASE
+            WHEN has_guessed = 1 AND (100 - ABS(current_guess - :answer)) > 0
+            THEN ROUND(100 - ABS(current_guess - :answer), 1)
+            ELSE 0
         END
-    """))
+    """), {"answer": float(state['actual_answer'])})
+
+def load_state():
+    with engine.connect() as conn:
+        return pd.read_sql("SELECT * FROM game_state WHERE id = 1", conn).iloc[0]
+
 
 check_and_transition_state()
+state = load_state()
 
-with engine.connect() as conn:
-    state = pd.read_sql("SELECT * FROM game_state WHERE id = 1", conn).iloc[0]
+
+# --- LIVE REFRESH (replaces the old "time.sleep(1); st.rerun()" loops) ---
+# The old loops reran the WHOLE page every 1-2 s for as long as a tab stayed open, even
+# when nobody was playing. Now only the small live part (timer, player list) refreshes,
+# and auto-refresh stops when nothing has changed for 10 minutes, so a forgotten tab
+# no longer keeps the server and the database busy (and lets Railway App Sleeping work).
+LIVE_REFRESH_SEC = 1          # timers / player lists during a game
+WAITING_REFRESH_SEC = 3       # student waiting for the teacher to open the lobby
+MAX_IDLE_REFRESH_SEC = 600    # pause auto-refresh after 10 minutes without any change
+
+
+def _state_key(s):
+    return (str(s['status']), int(s['current_round']))
+
+
+def live_section(render, every):
+    """Draw render(state) and refresh only that part every `every` seconds.
+
+    When the game moves to another status or round, the whole page reruns once to show
+    the new screen. Forms and the plot stay outside this part, so they are not redrawn.
+    """
+    page_key = _state_key(state)
+    if st.session_state.get('live_key') != page_key:
+        st.session_state['live_key'] = page_key
+        st.session_state['live_since'] = time.time()
+
+    if time.time() - st.session_state['live_since'] > MAX_IDLE_REFRESH_SEC:
+        render(state)
+        st.info("⏸️ Auto-refresh paused: nothing changed for 10 minutes.")
+        if st.button("🔄 Check again"):
+            st.session_state['live_since'] = time.time()
+            st.rerun()
+        return
+
+    @st.fragment(run_every=every)
+    def _live():
+        check_and_transition_state()
+        current = load_state()
+        if (_state_key(current) != page_key
+                or time.time() - st.session_state['live_since'] > MAX_IDLE_REFRESH_SEC):
+            st.rerun()  # new status/round (or idle too long): redraw the whole page
+        render(current)
+
+    _live()
+
 
 ## --- 3. ROUTING (Teacher vs Student Link) ---
 # --- 3. ROUTING (Role Selection) ---
@@ -126,7 +176,7 @@ if role == "👨‍🏫 I am the Teacher (Admin)":
         When the game starts, the AI will pick a random Study Hour. Your goal is to guess exactly how many marks the red line predicts!"
         """)
         
-        st.pyplot(draw_ml_plot())
+        st.image(ml_plot_png(), width="stretch")
         st.markdown("---")
 
         with st.form("setup_form"):
@@ -144,12 +194,14 @@ if role == "👨‍🏫 I am the Teacher (Admin)":
                 ends_at = time.time() + join_wait
                 with engine.connect() as conn:
                     conn.execute(text("DELETE FROM players"))
-                    conn.execute(text(f"""
-                        UPDATE game_state SET 
-                        status='joining', expected_students={exp_students}, total_rounds={tot_rounds},
-                        min_hour={min_h}, max_hour={max_h}, join_wait_time={join_wait}, 
-                        round_wait_time={round_wait}, timer_ends_at={ends_at} WHERE id=1
-                    """))
+                    conn.execute(text("""
+                        UPDATE game_state SET
+                        status='joining', expected_students=:exp_students, total_rounds=:tot_rounds,
+                        min_hour=:min_h, max_hour=:max_h, join_wait_time=:join_wait,
+                        round_wait_time=:round_wait, timer_ends_at=:ends_at WHERE id=1
+                    """), {"exp_students": int(exp_students), "tot_rounds": int(tot_rounds),
+                           "min_h": float(min_h), "max_h": float(max_h), "join_wait": int(join_wait),
+                           "round_wait": int(round_wait), "ends_at": float(ends_at)})
                     conn.commit()
                 st.rerun()
 
@@ -157,59 +209,58 @@ if role == "👨‍🏫 I am the Teacher (Admin)":
         st.header("⏳ Waiting for Players...")
         st.success("**Tell students to go to the website and select 'I am a Student' to join!**")
         
-        col1, col2 = st.columns(2)
-        with col1:
-            remaining = max(int(state['timer_ends_at'] - time.time()), 0)
+        if st.button("🚀 Force Start Game Now", type="primary"):
+            with engine.connect() as conn:
+                conn.execute(text("UPDATE game_state SET timer_ends_at=1 WHERE id=1"))
+                conn.commit()
+            st.rerun()
+
+        def show_lobby(s):
+            remaining = max(int(s['timer_ends_at'] - time.time()), 0)
             st.metric("Time until Game Starts", f"{remaining} sec")
-            
-        with col2:
-            st.write("") # Spacing to align the button with the timer
-            if st.button("🚀 Force Start Game Now", type="primary"):
-                with engine.connect() as conn:
-                    conn.execute(text("UPDATE game_state SET timer_ends_at=1 WHERE id=1"))
-                    conn.commit()
-                st.rerun()
-        
-        with engine.connect() as conn:
-            players = pd.read_sql("SELECT name, location FROM players", conn)
-        st.write(f"Joined: {len(players)} / {state['expected_students']}")
-        st.dataframe(players, use_container_width=True)
-        
-        time.sleep(1)
-        st.rerun()
+            with engine.connect() as conn:
+                players = pd.read_sql("SELECT name, location FROM players", conn)
+            st.write(f"Joined: {len(players)} / {s['expected_students']}")
+            st.dataframe(players, use_container_width=True)
+
+        live_section(show_lobby, LIVE_REFRESH_SEC)
 
     elif state['status'] == 'playing':
         col1, col2 = st.columns([2, 1])
         with col1:
             st.header(f"🎮 Round {state['current_round']} of {state['total_rounds']}")
-            st.pyplot(draw_ml_plot())
+            st.image(ml_plot_png(), width="stretch")
         with col2:
-            remaining = max(int(state['timer_ends_at'] - time.time()), 0)
-            st.metric("⏳ Time Remaining", f"{remaining} sec")
-            st.info(f"🎯 Target Study Hours: **{state['target_hour']}**")
-            
-            with engine.connect() as conn:
-                players = pd.read_sql("SELECT name, has_guessed FROM players", conn)
-            st.write(f"Guesses Locked: {len(players[players['has_guessed']==True])} / {len(players)}")
-            st.dataframe(players, use_container_width=True)
-            
-        time.sleep(1)
-        st.rerun()
+            def show_round(s):
+                remaining = max(int(s['timer_ends_at'] - time.time()), 0)
+                st.metric("⏳ Time Remaining", f"{remaining} sec")
+                st.info(f"🎯 Target Study Hours: **{s['target_hour']}**")
+                with engine.connect() as conn:
+                    players = pd.read_sql("SELECT name, has_guessed FROM players", conn)
+                st.write(f"Guesses Locked: {len(players[players['has_guessed']==True])} / {len(players)}")
+                st.dataframe(players, use_container_width=True)
+
+            live_section(show_round, LIVE_REFRESH_SEC)
 
 # --- 4. STUDENT DASHBOARD ---
 elif role == "🎓 I am a Student":
     st.header("🎓 Student Portal")
     
     if state['status'] == 'setup':
-        st.info("The teacher has not started the game yet. Please wait.")
-        time.sleep(2)
-        st.rerun()
+        def show_waiting(s):
+            st.info("The teacher has not started the game yet. Please wait.")
+
+        live_section(show_waiting, WAITING_REFRESH_SEC)
 
     elif state['status'] == 'joining':
         st.header("👋 Join the Game Lobby")
-        remaining = max(int(state['timer_ends_at'] - time.time()), 0)
-        st.metric("Game starts in:", f"{remaining} sec")
-        
+
+        def show_countdown(s):
+            remaining = max(int(s['timer_ends_at'] - time.time()), 0)
+            st.metric("Game starts in:", f"{remaining} sec")
+
+        live_section(show_countdown, LIVE_REFRESH_SEC)
+
         with st.form("join_form"):
             name = st.text_input("Your Name (Mandatory)*")
             loc = st.text_input("Your Location (Optional)")
@@ -217,7 +268,8 @@ elif role == "🎓 I am a Student":
                 if name:
                     with engine.connect() as conn:
                         try:
-                            conn.execute(text(f"INSERT INTO players (name, location) VALUES ('{name}', '{loc}')"))
+                            conn.execute(text("INSERT INTO players (name, location) VALUES (:name, :loc)"),
+                                         {"name": name, "loc": loc})
                             conn.commit()
                             st.session_state['student_name'] = name 
                             st.success("Joined! Waiting for game to start...")
@@ -226,19 +278,20 @@ elif role == "🎓 I am a Student":
                             st.success("Welcome back! Waiting for game to start...")
                 else:
                     st.error("Name is required!")
-        time.sleep(1)
-        st.rerun()
 
     elif state['status'] == 'playing':
         col1, col2 = st.columns([2, 1])
         with col1:
             st.header(f"Round {state['current_round']} / {state['total_rounds']}")
-            st.pyplot(draw_ml_plot())
+            st.image(ml_plot_png(), width="stretch")
         with col2:
-            remaining = max(int(state['timer_ends_at'] - time.time()), 0)
-            st.metric("⏳ Time Remaining", f"{remaining} sec")
+            def show_timer(s):
+                remaining = max(int(s['timer_ends_at'] - time.time()), 0)
+                st.metric("⏳ Time Remaining", f"{remaining} sec")
+
+            live_section(show_timer, LIVE_REFRESH_SEC)
             st.info(f"🎯 Predict marks for: **{state['target_hour']} hours**")
-            
+
             with st.form("guess_form"):
                 saved_name = st.session_state.get('student_name', '')
                 name = st.text_input("Verify Your Name:", value=saved_name)
@@ -247,13 +300,12 @@ elif role == "🎓 I am a Student":
                 if st.form_submit_button("Submit Guess"):
                     if name:
                         with engine.connect() as conn:
-                            conn.execute(text(f"UPDATE players SET current_guess={guess}, has_guessed=TRUE WHERE name='{name}'"))
+                            conn.execute(text("UPDATE players SET current_guess=:guess, has_guessed=TRUE WHERE name=:name"),
+                                         {"guess": float(guess), "name": name})
                             conn.commit()
                         st.success("Guess Locked!")
                     else:
                         st.error("Name is missing!")
-        time.sleep(1)
-        st.rerun()
 
 # --- 5. FINISHED STATE ---
 if state['status'] == 'finished':

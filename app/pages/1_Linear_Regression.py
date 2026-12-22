@@ -31,6 +31,7 @@ ax.set_ylabel("Marks")
 ax.legend()
 
 st.pyplot(fig)
+plt.close(fig)  # free the figure: otherwise pyplot keeps every figure ever drawn in memory
 
 
 
