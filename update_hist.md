@@ -1,5 +1,15 @@
 # Update history — ml_games (streamlit_ml_demo)
 
+## 2026-12-22 — README: how the game score is calculated
+- **New README section:** "🎯 ML Prediction Game: How the Score Is Calculated", placed before "Getting Started". It covers:
+  - the correct answer `4.5 × hours + 12`
+  - the round score `100 − |guess − answer|`, never below 0, and 0 for no guess
+  - the total score and the winner
+  - the best score: 100 per round, 100 × rounds per game
+  - a worked example
+- **Checked against the code:** the example values match `score_current_round()`.
+- **Found while checking:** the red line drawn in the game is fitted to noisy dots (≈ 4.21 × hours + 12.32), but scoring uses the exact formula 4.5 × hours + 12. A student who reads the line perfectly can't reach 100; for example, 98.6 at 6 hours. The README notes this. **Not fixed in code yet.**
+
 ## 2026-12-22 — A round ends early when every player has guessed
 
 ### Why
