@@ -123,6 +123,51 @@ streamlit_ml_demo/
 
 ---
 
+## 🎯 ML Prediction Game: How the Score Is Calculated
+
+In the multiplayer game (`app/pages/5_ML_Game.py`), students try to read the AI's prediction off the red regression line.
+
+### Each round
+1. The game picks a random **Study Hours** value between the teacher's *Min* and *Max Study Hours* (one decimal, e.g. `6.4`).
+2. The **correct answer** is the AI's predicted marks for those hours:
+
+   ```
+   correct answer = 4.5 × study hours + 12
+   ```
+   (`get_linear_regression_prediction()` in `app/utils/ml_models.py`.)
+
+   > **Note:** the red line in the plot is fitted to noisy blue dots, so it is slightly lower than this formula: about **4.21 × hours + 12.32**. Reading the line exactly at 6.0 hours gives about 37.6 instead of 39.0, which scores about 98.6 instead of 100. The gap grows towards higher study hours (about 2.6 marks at 10 hours).
+3. Each student enters a guess for the marks (0 to 150) and clicks **Submit Guess**. If you submit again in the same round, only your last guess counts.
+4. When the round ends, each player gets:
+
+   ```
+   round score = 100 − | your guess − correct answer |      (rounded to 1 decimal)
+   ```
+   - The score can't go below **0**. A guess that is 100 or more marks away scores 0.
+   - **No guess** in a round scores **0** for that round.
+
+A round ends when its timer runs out, **or as soon as every player who joined has submitted a guess**.
+
+### Total score and winner
+- Your **total score** is the sum of your round scores.
+- The **Final Results** leaderboard lists players from highest to lowest total. The **highest total wins**. Players with the same total aren't separated by any tie-break.
+
+### Best possible score
+- **Per round:** **100 points**, for a guess exactly equal to the correct answer.
+- **Whole game:** **100 × number of rounds**. For example, 500 points in a 5-round game.
+
+### Example (study hours = 6.0, so correct answer = 4.5 × 6.0 + 12 = 39.0)
+
+| Your guess | Distance from 39.0 | Round score |
+|---|---|---|
+| 39.0 | 0 | **100.0** (best) |
+| 41.5 | 2.5 | 97.5 |
+| 30.0 | 9 | 91.0 |
+| 150.0 | 111 | 0 (can't go below 0) |
+| no guess | — | 0 |
+
+---
+
 ## 🚀 Getting Started
 
 ### 1. Prerequisites
