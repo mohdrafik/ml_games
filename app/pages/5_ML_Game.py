@@ -23,8 +23,17 @@ def check_and_transition_state():
     with engine.connect() as conn:
         state = pd.read_sql("SELECT * FROM game_state WHERE id = 1", conn).iloc[0]
         now = time.time()
-        
-        if state['timer_ends_at'] > 0 and now >= state['timer_ends_at'] and state['status'] != 'processing':
+        timer_done = state['timer_ends_at'] > 0 and now >= state['timer_ends_at']
+
+        # End the round early when every player who joined has already submitted a guess.
+        # If even one player has not guessed yet, the round waits for the timer as before.
+        if state['status'] == 'playing' and not timer_done:
+            total, guessed = conn.execute(text(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN has_guessed = 1 THEN 1 ELSE 0 END), 0) FROM players"
+            )).one()
+            timer_done = total > 0 and guessed >= total
+
+        if timer_done and state['status'] != 'processing':
             lock_query = text("UPDATE game_state SET status = 'processing' WHERE id = 1 AND status = :status")
             result = conn.execute(lock_query, {"status": state['status']})
             

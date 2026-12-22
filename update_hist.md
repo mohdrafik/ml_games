@@ -1,5 +1,30 @@
 # Update history — ml_games (streamlit_ml_demo)
 
+## 2026-12-22 — A round ends early when every player has guessed
+
+### Why
+Before, every round waited for its full timer, even if all students had already submitted a guess.
+
+### What changed: `app/pages/5_ML_Game.py`, function `check_and_transition_state()`
+- **During a round (`playing`),** if the timer hasn't finished yet, it counts the players and how many have `has_guessed = 1`. This is one small query.
+  - **All players have guessed** (and at least one player exists): the round ends right away. Scoring and the next round (or `finished` after the last round) work exactly as when the timer ends.
+  - **At least one player hasn't guessed:** nothing changes, and the round waits for the timer as before.
+- **The next round** gets a fresh timer (`round_wait_time`), as before.
+- **The lobby (`joining`) isn't affected.** It still waits for its timer or the teacher's "Force Start".
+- **For players on screen:** the player who submits the last guess, and everyone else, see the next round within about 1 second. That comes from the live refresh added earlier.
+
+### Tests run (local, temporary SQLite only)
+New test, 2 players and a round timer one hour away:
+1. Only 1 of 2 guessed: the round stays at 1, and no points are given yet.
+2. Both guessed: round 2 starts at once with a new 40 s timer. The scores are correct (100 and 90), were given once, and the guesses were reset.
+3. Nobody guessed: the round waits, and ends only when the timer runs out.
+4. Last round, both guessed: the status becomes `finished` at once.
+5. The lobby with guesses set doesn't start early.
+
+The earlier full test suite (8 groups) still passes.
+
+**Note:** a student who joined and then left the game, without guessing, makes the round wait for the timer. That's expected, because not all players have answered.
+
 ## 2026-12-22 — Security, memory and "always busy" fixes
 
 ### Why
